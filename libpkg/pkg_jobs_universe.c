@@ -916,6 +916,35 @@ pkg_jobs_universe_select_same_repo(universe_itemv_t *chain,
 	return (res);
 }
 
+/*
+ * Staying with the repository a package was installed from must not mean
+ * staying on an older version of it.  pkg_jobs_universe_select_same_repo()
+ * compares no versions at all, so once a package is installed the candidate
+ * from its own repository is returned and version selection never runs.  A
+ * newer build of the same package in another repository is then invisible to
+ * "pkg upgrade", in either direction.
+ *
+ * Drop the same-repo choice when another candidate is strictly newer, and keep
+ * it otherwise.  Equal versions still stay put, which is what stops packages
+ * ping-ponging between repositories that carry the same build.
+ */
+static struct pkg_job_universe_item *
+pkg_jobs_universe_keep_if_not_outdated(universe_itemv_t *chain,
+    struct pkg_job_universe_item *res)
+{
+	struct pkg_job_universe_item *best;
+
+	if (res == NULL)
+		return (NULL);
+
+	best = pkg_jobs_universe_select_max_ver(chain);
+	if (best != NULL && best != res &&
+	    pkg_version_change_between(best->pkg, res->pkg) == PKG_UPGRADE)
+		return (NULL);
+
+	return (res);
+}
+
 struct pkg_job_universe_item *
 pkg_jobs_universe_select_candidate(universe_itemv_t *chain,
     struct pkg_job_universe_item *local, bool conservative,
@@ -933,6 +962,7 @@ pkg_jobs_universe_select_candidate(universe_itemv_t *chain,
 
 	if (pinning && (local != NULL || reponame != NULL)) {
 		res = pkg_jobs_universe_select_same_repo(chain, local, reponame);
+		res = pkg_jobs_universe_keep_if_not_outdated(chain, res);
 	}
 
 	if (res == NULL) {

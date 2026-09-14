@@ -61,6 +61,7 @@ TESTS_SH= \
 	frontend/query.sh \
 	frontend/register.sh \
 	frontend/repo.sh \
+	frontend/repo_switch.sh \
 	frontend/rquery.sh \
 	frontend/requires.sh \
 	frontend/rwhich.sh \
