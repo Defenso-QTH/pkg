@@ -34,6 +34,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #if __has_include(<libutil.h>)
 #include <libutil.h>
 #endif
@@ -845,11 +846,31 @@ pkg_jobs_universe_select_max_ver(universe_itemv_t *chain)
 	return (found ? res : NULL);
 }
 
+static int
+pkg_jobs_universe_repo_order(const char *reponame)
+{
+	struct pkg_repo *repo = NULL;
+	int order = 0;
+
+	if (reponame == NULL)
+		return (INT_MAX);
+
+	/* pkg_repos() restarts the walk when *repo is NULL. */
+	while (pkg_repos(&repo) == EPKG_OK) {
+		if (STREQ(pkg_repo_name(repo), reponame))
+			return (order);
+		order++;
+	}
+
+	return (INT_MAX);
+}
+
 static struct pkg_job_universe_item *
 pkg_jobs_universe_select_max_prio(universe_itemv_t *chain)
 {
 	struct pkg_repo *repo;
 	unsigned int max_pri = 0;
+	int order, best_order = INT_MAX;
 	struct pkg_job_universe_item *cur, *res = NULL;
 
 	vec_foreach(*chain, _i) {
@@ -857,12 +878,30 @@ pkg_jobs_universe_select_max_prio(universe_itemv_t *chain)
 		if (cur->pkg->type == PKG_INSTALLED)
 			continue;
 
-		if (cur->pkg->reponame) {
-			repo = pkg_repo_find(cur->pkg->reponame);
-			if (repo && repo->priority > max_pri) {
-				res = cur;
-				max_pri = repo->priority;
-			}
+		if (cur->pkg->reponame == NULL)
+			continue;
+
+		repo = pkg_repo_find(cur->pkg->reponame);
+		/*
+		 * Skipping priority 0 keeps this returning NULL when no
+		 * repository has been given an explicit priority, so the
+		 * caller still falls through to version selection.
+		 */
+		if (repo == NULL || repo->priority == 0)
+			continue;
+
+		/*
+		 * Break ties on the configured repository order rather than
+		 * on the order candidates happen to appear in the chain,
+		 * which is not the same for a requested package and for its
+		 * dependencies.
+		 */
+		order = pkg_jobs_universe_repo_order(cur->pkg->reponame);
+		if (repo->priority > max_pri ||
+		    (repo->priority == max_pri && order < best_order)) {
+			res = cur;
+			max_pri = repo->priority;
+			best_order = order;
 		}
 	}
 
@@ -916,6 +955,26 @@ pkg_jobs_universe_select_same_repo(universe_itemv_t *chain,
 	return (res);
 }
 
+static struct pkg_job_universe_item *
+pkg_jobs_universe_select_first_repo(universe_itemv_t *chain)
+{
+	struct pkg_repo *repo = NULL;
+	struct pkg_job_universe_item *cur;
+
+	while (pkg_repos(&repo) == EPKG_OK) {
+		vec_foreach(*chain, _i) {
+			cur = chain->d[_i];
+			if (cur->pkg->type == PKG_INSTALLED)
+				continue;
+			if (cur->pkg->reponame != NULL &&
+			    STREQ(cur->pkg->reponame, pkg_repo_name(repo)))
+				return (cur);
+		}
+	}
+
+	return (NULL);
+}
+
 struct pkg_job_universe_item *
 pkg_jobs_universe_select_candidate(universe_itemv_t *chain,
     struct pkg_job_universe_item *local, bool conservative,
@@ -965,6 +1024,17 @@ pkg_jobs_universe_select_candidate(universe_itemv_t *chain,
 			}
 		}
 	}
+
+	/*
+	 * Neither priority nor version could choose.  Taking the head of the
+	 * chain picks whichever repository happened to be queried first for
+	 * this package, which is not the same for a requested package and for
+	 * its dependencies, and so splits a dependency set across
+	 * repositories.  Prefer the first repository in the configured order,
+	 * which is the same answer for every package in the transaction.
+	 */
+	if (res == NULL)
+		res = pkg_jobs_universe_select_first_repo(chain);
 
 	/* Fallback to any */
 	return (res != NULL ? res : chain->d[0]);
